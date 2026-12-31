@@ -3,8 +3,8 @@ name: Extract uploaded ZIP files
 on:
   push:
     paths:
-      - "zip_uploads/*.zip"
-      - "zip_uploads/**/*.zip"
+      - "*.zip"
+      - "**/*.zip"
   workflow_dispatch:
 
 permissions:
@@ -29,19 +29,21 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           from zipfile import ZipFile
-          import os
           import stat
 
-          upload_dir = Path("zip_uploads")
-          archives = sorted(upload_dir.rglob("*.zip")) if upload_dir.exists() else []
+          archives = sorted(
+              p for p in Path(".").rglob("*.zip")
+              if ".git" not in p.parts and ".github" not in p.parts
+          )
 
           if not archives:
               print("No ZIP files found.")
               raise SystemExit(0)
 
-          planned = []
           seen = set()
+          planned = []
 
+          # Validate all archives and destinations before extracting anything.
           for archive in archives:
               with ZipFile(archive) as zf:
                   for info in zf.infolist():
@@ -49,35 +51,36 @@ jobs:
                       if not name or name.endswith("/"):
                           continue
                       if "\\" in name:
-                          raise SystemExit(f"Unsafe ZIP path (backslash): {name}")
+                          raise SystemExit(f"Unsafe ZIP path: {name}")
                       rel = Path(name)
                       if rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
                           raise SystemExit(f"Unsafe ZIP path: {name}")
+                      if rel.parts[0] == ".github":
+                          raise SystemExit("ZIP files may not write into .github.")
                       mode = (info.external_attr >> 16) & 0o170000
                       if mode == stat.S_IFLNK:
                           raise SystemExit(f"Symbolic links are not allowed: {name}")
                       target = Path(".") / rel
                       key = target.as_posix()
                       if key in seen:
-                          raise SystemExit(f"Duplicate destination in uploaded ZIP files: {key}")
+                          raise SystemExit(f"Duplicate destination in ZIP files: {key}")
                       seen.add(key)
                       if target.exists():
                           raise SystemExit(f"Refusing to overwrite existing repository file: {key}")
                       planned.append((archive, info, target))
 
-          # Validate every archive before writing any extracted file.
+          # Extract only after every archive has passed validation.
           for archive in archives:
               with ZipFile(archive) as zf:
                   for info in zf.infolist():
                       if not info.filename or info.filename.endswith("/"):
                           continue
-                      rel = Path(info.filename)
-                      target = Path(".") / rel
+                      target = Path(".") / Path(info.filename)
                       target.parent.mkdir(parents=True, exist_ok=True)
                       with zf.open(info) as source, target.open("xb") as destination:
                           destination.write(source.read())
 
-          # Remove the uploaded archives only after extraction succeeds.
+          # Remove ZIP uploads only after successful extraction.
           for archive in archives:
               archive.unlink()
           PY
