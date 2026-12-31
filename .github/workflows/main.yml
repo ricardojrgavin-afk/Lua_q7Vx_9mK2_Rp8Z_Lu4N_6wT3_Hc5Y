@@ -23,7 +23,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Extract ZIP files safely
+      - name: Extract ZIP files safely and flatten only lua-main
         shell: bash
         run: |
           python3 - <<'PY'
@@ -36,14 +36,10 @@ jobs:
               if ".git" not in p.parts and ".github" not in p.parts
           )
 
-          if not archives:
-              print("No ZIP files found.")
-              raise SystemExit(0)
-
           seen = set()
           planned = []
 
-          # Validate all archives and destinations before extracting anything.
+          # Validate all ZIP entries before extracting any of them.
           for archive in archives:
               with ZipFile(archive) as zf:
                   for info in zf.infolist():
@@ -52,40 +48,76 @@ jobs:
                           continue
                       if "\\" in name:
                           raise SystemExit(f"Unsafe ZIP path: {name}")
-                      rel = Path(name)
-                      if rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
+
+                      parts = Path(name).parts
+                      if not parts or Path(name).is_absolute() or any(
+                          part in ("", ".", "..") for part in parts
+                      ):
                           raise SystemExit(f"Unsafe ZIP path: {name}")
-                      if rel.parts[0] == ".github":
+                      if parts[0] == ".github":
                           raise SystemExit("ZIP files may not write into .github.")
+
                       mode = (info.external_attr >> 16) & 0o170000
                       if mode == stat.S_IFLNK:
                           raise SystemExit(f"Symbolic links are not allowed: {name}")
-                      target = Path(".") / rel
+
+                      # Strip the outer lua-main/ directory only.
+                      if parts[0] == "lua-main":
+                          parts = parts[1:]
+                          if not parts:
+                              continue
+
+                      target = Path(*parts)
                       key = target.as_posix()
                       if key in seen:
                           raise SystemExit(f"Duplicate destination in ZIP files: {key}")
                       seen.add(key)
+
                       if target.exists():
-                          raise SystemExit(f"Refusing to overwrite existing repository file: {key}")
+                          raise SystemExit(
+                              f"Refusing to overwrite existing repository file: {key}"
+                          )
                       planned.append((archive, info, target))
 
-          # Extract only after every archive has passed validation.
+          # Extract using the validated destinations.
           for archive in archives:
               with ZipFile(archive) as zf:
                   for info in zf.infolist():
-                      if not info.filename or info.filename.endswith("/"):
+                      name = info.filename
+                      if not name or name.endswith("/"):
                           continue
-                      target = Path(".") / Path(info.filename)
+                      parts = Path(name).parts
+                      if parts[0] == "lua-main":
+                          parts = parts[1:]
+                          if not parts:
+                              continue
+                      target = Path(*parts)
                       target.parent.mkdir(parents=True, exist_ok=True)
                       with zf.open(info) as source, target.open("xb") as destination:
                           destination.write(source.read())
 
-          # Remove ZIP uploads only after successful extraction.
+          # Also flatten an already-extracted root lua-main folder.
+          # This touches no other folder and refuses all overwrites.
+          folder = Path("lua-main")
+          if folder.is_dir():
+              children = list(folder.iterdir())
+              for child in children:
+                  destination = Path(child.name)
+                  if destination.exists():
+                      raise SystemExit(
+                          f"Cannot flatten lua-main: root destination already exists: "
+                          f"{destination}"
+                      )
+              for child in children:
+                  child.rename(Path(child.name))
+              folder.rmdir()
+
+          # Remove ZIP uploads only after successful extraction/flattening.
           for archive in archives:
               archive.unlink()
           PY
 
-      - name: Commit extracted files and remove ZIP uploads
+      - name: Commit extracted files and folder change
         shell: bash
         run: |
           if [ -z "$(git status --porcelain)" ]; then
@@ -95,5 +127,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Automatically extract uploaded ZIP files"
+          git commit -m "Extract ZIP files and flatten lua-main folder"
           git push
