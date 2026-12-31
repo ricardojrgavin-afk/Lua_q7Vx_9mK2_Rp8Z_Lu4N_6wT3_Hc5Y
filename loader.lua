@@ -1,4 +1,4 @@
-local BASE = "https://raw.githubusercontent.com/mechupacristopher-creator/lua/main/"
+local BASE = "https://raw.githubusercontent.com/ricardojrgavin-afk/Lua_q7Vx_9mK2_Rp8Z_Lu4N_6wT3_Hc5Y/main/"
 
 local GAMES = {
 	[10739112966] = { "Street Soccer Pro", "SSP/ssp_hub.lua" },
